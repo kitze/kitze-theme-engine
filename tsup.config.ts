@@ -15,19 +15,42 @@ export default defineConfig([
   },
   {
     entry: {
-      index: "src/index.ts",
       react: "src/react.ts",
     },
     format: ["esm"],
     dts: true,
     sourcemap: true,
     clean: false,
-    splitting: true,
+    splitting: false,
     treeshake: false,
     target: "es2022",
     external: ["react", "react-dom"],
     banner: {
       js: '"use client";',
     },
+  },
+  {
+    entry: {
+      index: "src/index.ts",
+    },
+    format: ["esm"],
+    dts: true,
+    sourcemap: true,
+    clean: false,
+    splitting: false,
+    treeshake: false,
+    target: "es2022",
+    external: ["react", "react-dom"],
+    esbuildPlugins: [
+      {
+        name: "preserve-subpath-boundaries",
+        setup(build) {
+          build.onResolve({ filter: /^\.\/(core|react)$/ }, (args) => ({
+            path: `${args.path}.js`,
+            external: true,
+          }));
+        },
+      },
+    ],
   },
 ]);

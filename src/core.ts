@@ -26,6 +26,8 @@ export interface ThemeInitScriptOptions {
   enableColorScheme?: boolean;
   /** Lock the resolved theme regardless of storage or OS preference. */
   forcedTheme?: ResolvedTheme;
+  /** Whether the init script should read `window.localStorage`. Set to `false` when using `storage={null}` or custom storage. Default: `true`. */
+  readLocalStorage?: boolean;
 }
 
 export interface ApplyThemeOptions {
@@ -126,7 +128,7 @@ export function writeStoredTheme(
   }
 }
 
-function getSafeLocalStorage(): ThemeStorage | null {
+export function getSafeLocalStorage(): ThemeStorage | null {
   try {
     return typeof window !== "undefined" ? window.localStorage : null;
   } catch {
@@ -145,15 +147,19 @@ export function syncThemeColorMeta(
     return null;
   }
   const color = resolvedTheme === "dark" ? colors.dark : colors.light;
-  let meta = doc.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
-  if (meta) {
-    meta.setAttribute("content", color);
-    return meta;
+  let meta = doc.head.querySelector<HTMLMetaElement>(
+    'meta[name="theme-color"]:not([media])',
+  );
+  if (!meta) {
+    meta = doc.createElement("meta");
+    meta.setAttribute("name", "theme-color");
   }
-  meta = doc.createElement("meta");
-  meta.setAttribute("name", "theme-color");
   meta.setAttribute("content", color);
-  doc.head.appendChild(meta);
+
+  const first = doc.head.querySelector('meta[name="theme-color"]');
+  if (first !== meta) {
+    doc.head.insertBefore(meta, first);
+  }
   return meta;
 }
 
@@ -174,15 +180,24 @@ export function disableTransitionsTemporarily(
   );
   doc.head.appendChild(style);
 
+  let cleaned = false;
   return () => {
-    const view = doc.defaultView;
-    if (view && doc.body) {
-      // Force style recalculation so transition suppression applies to the flip.
-      void view.getComputedStyle(doc.body).opacity;
+    if (cleaned) {
+      return;
     }
+    cleaned = true;
+    const view = doc.defaultView;
     const cleanup = () => {
       style.remove();
     };
+    try {
+      if (view && doc.body) {
+        // Force style recalculation so transition suppression applies to the flip.
+        void view.getComputedStyle(doc.body).opacity;
+      }
+    } catch {
+      // Proceed to remove stylesheet even if style recalculation fails.
+    }
     if (view && typeof view.requestAnimationFrame === "function") {
       view.requestAnimationFrame(() => {
         setTimeout(cleanup, 0);
@@ -213,22 +228,24 @@ export function applyThemeToDocument(
     ? disableTransitionsTemporarily(doc)
     : null;
 
-  const root = doc.documentElement;
-  if (attribute === "class") {
-    root.classList.toggle("dark", resolvedTheme === "dark");
-  } else {
-    root.setAttribute(attribute, resolvedTheme);
-  }
+  try {
+    const root = doc.documentElement;
+    if (attribute === "class") {
+      root.classList.toggle("dark", resolvedTheme === "dark");
+    } else {
+      root.setAttribute(attribute, resolvedTheme);
+    }
 
-  if (enableColorScheme) {
-    root.style.colorScheme = resolvedTheme;
-  }
+    if (enableColorScheme) {
+      root.style.colorScheme = resolvedTheme;
+    }
 
-  if (colors) {
-    syncThemeColorMeta(resolvedTheme, colors, doc);
+    if (colors) {
+      syncThemeColorMeta(resolvedTheme, colors, doc);
+    }
+  } finally {
+    restoreTransitions?.();
   }
-
-  restoreTransitions?.();
 }
 
 function serializeScriptValue(value: unknown): string {
@@ -262,6 +279,7 @@ export function getThemeInitScript(
   const colors = options.colors
     ? { light: options.colors.light, dark: options.colors.dark }
     : null;
+  const readLocalStorage = options.readLocalStorage ?? true;
 
   const args = [
     serializeScriptValue(storageKey),
@@ -270,23 +288,31 @@ export function getThemeInitScript(
     serializeScriptValue(enableColorScheme),
     serializeScriptValue(forcedTheme),
     serializeScriptValue(colors),
+    serializeScriptValue(readLocalStorage),
   ].join(",");
 
   return (
-    "(function(k,d,a,s,f,c){" +
+    "(function(k,d,a,s,f,c,l){" +
     "try{" +
-    "var e=document.documentElement,m=window.matchMedia('(prefers-color-scheme: dark)');" +
+    "var e=document.documentElement;" +
     "var v=f;" +
     "if(!v){" +
     "var t=d;" +
-    "try{var r=window.localStorage.getItem(k);if(r==='light'||r==='dark'||r==='system')t=r;}catch(_){}" +
-    "v=t==='system'?(m&&m.matches?'dark':'light'):t;" +
+    "if(l){try{var r=window.localStorage.getItem(k);if(r==='light'||r==='dark'||r==='system')t=r;}catch(_){}}" +
+    "v=t;" +
+    "if(t==='system'){" +
+    "v='light';" +
+    "try{if(window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches)v='dark';}catch(_){}" +
+    "}" +
     "}" +
     "if(a==='class'){e.classList.toggle('dark',v==='dark');}else{e.setAttribute(a,v);}" +
     "if(s){e.style.colorScheme=v;}" +
     "if(c&&document.head){" +
-    "var n=c[v],q=document.querySelector('meta[name=\"theme-color\"]');" +
-    "if(q){q.setAttribute('content',n);}else{q=document.createElement('meta');q.setAttribute('name','theme-color');q.setAttribute('content',n);document.head.appendChild(q);}" +
+    "var n=c[v],q=document.head.querySelector('meta[name=\"theme-color\"]:not([media])');" +
+    "if(!q){q=document.createElement('meta');q.setAttribute('name','theme-color');}" +
+    "q.setAttribute('content',n);" +
+    "var p=document.head.querySelector('meta[name=\"theme-color\"]');" +
+    "if(p!==q){document.head.insertBefore(q,p);}" +
     "}" +
     "}catch(_){}" +
     "})(" +

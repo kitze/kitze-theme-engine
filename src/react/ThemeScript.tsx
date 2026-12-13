@@ -19,6 +19,7 @@ export function ThemeScript({
   colors,
   enableColorScheme,
   forcedTheme,
+  readLocalStorage,
   nonce,
   id,
 }: ThemeScriptProps) {
@@ -29,6 +30,7 @@ export function ThemeScript({
     colors,
     enableColorScheme,
     forcedTheme,
+    readLocalStorage,
   });
 
   return (

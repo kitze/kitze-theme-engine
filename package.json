@@ -1,6 +1,6 @@
 {
   "name": "@kitze/theme-engine",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Zero-dependency, FOUC-free framework-agnostic React 19 theme engine with SSR inline init script, theme-color meta sync, cross-tab sync, and accessible ThemeToggle",
   "type": "module",
   "sideEffects": false,

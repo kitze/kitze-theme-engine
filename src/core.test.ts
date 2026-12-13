@@ -180,4 +180,91 @@ describe("@kitze/theme-engine/core", () => {
     new Function(script)();
     expect(document.documentElement.classList.contains("dark")).toBe(true);
   });
+
+  it("handles missing or throwing matchMedia and readLocalStorage=false in getThemeInitScript", () => {
+    Object.defineProperty(window, "matchMedia", {
+      writable: true,
+      configurable: true,
+      value: () => {
+        throw new Error("matchMedia unavailable");
+      },
+    });
+
+    // Forced dark still works even when matchMedia throws.
+    new Function(getThemeInitScript({ forcedTheme: "dark" }))();
+    expect(document.documentElement.classList.contains("dark")).toBe(true);
+
+    // Persisted dark still works when matchMedia throws.
+    document.documentElement.className = "";
+    window.localStorage.setItem("t-mm", "dark");
+    new Function(getThemeInitScript({ storageKey: "t-mm", defaultTheme: "light" }))();
+    expect(document.documentElement.classList.contains("dark")).toBe(true);
+
+    // readLocalStorage: false ignores stale localStorage and falls back to defaultTheme.
+    document.documentElement.className = "";
+    new Function(
+      getThemeInitScript({
+        storageKey: "t-mm",
+        defaultTheme: "light",
+        readLocalStorage: false,
+      }),
+    )();
+    expect(document.documentElement.classList.contains("dark")).toBe(false);
+
+    // System mode with undefined matchMedia falls back to light without aborting.
+    Object.defineProperty(window, "matchMedia", {
+      writable: true,
+      configurable: true,
+      value: undefined,
+    });
+    new Function(getThemeInitScript({ defaultTheme: "system", attribute: "data-theme" }))();
+    expect(document.documentElement.getAttribute("data-theme")).toBe("light");
+  });
+
+  it("preserves media-qualified theme-color meta tags and inserts unconditional tag first", () => {
+    const lightMeta = document.createElement("meta");
+    lightMeta.setAttribute("name", "theme-color");
+    lightMeta.setAttribute("media", "(prefers-color-scheme: light)");
+    lightMeta.setAttribute("content", "#ffffff");
+    const darkMeta = document.createElement("meta");
+    darkMeta.setAttribute("name", "theme-color");
+    darkMeta.setAttribute("media", "(prefers-color-scheme: dark)");
+    darkMeta.setAttribute("content", "#000000");
+    document.head.append(lightMeta, darkMeta);
+
+    syncThemeColorMeta("light", { light: "#fafafa", dark: "#111111" });
+    const allMetas = Array.from(
+      document.head.querySelectorAll('meta[name="theme-color"]'),
+    );
+    expect(allMetas).toHaveLength(3);
+    expect(allMetas[0]?.hasAttribute("media")).toBe(false);
+    expect(allMetas[0]?.getAttribute("content")).toBe("#fafafa");
+    expect(lightMeta.getAttribute("content")).toBe("#ffffff");
+    expect(darkMeta.getAttribute("content")).toBe("#000000");
+
+    // Init script preserves media tags and updates the unconditional tag first.
+    new Function(
+      getThemeInitScript({
+        forcedTheme: "dark",
+        colors: { light: "#fafafa", dark: "#121212" },
+      }),
+    )();
+    expect(allMetas[0]?.getAttribute("content")).toBe("#121212");
+    expect(lightMeta.getAttribute("content")).toBe("#ffffff");
+  });
+
+  it("cleans up transition suppression stylesheet even when applyThemeToDocument throws", () => {
+    vi.useFakeTimers();
+    expect(() =>
+      applyThemeToDocument("dark", {
+        attribute: "data-bad attr" as `data-${string}`,
+        disableTransitionOnChange: true,
+      }),
+    ).toThrow();
+    vi.runAllTimers();
+    expect(
+      document.head.querySelector("style[data-theme-engine-transitions]"),
+    ).toBeNull();
+    vi.useRealTimers();
+  });
 });

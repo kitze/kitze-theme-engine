@@ -119,8 +119,9 @@ export function ThemeToggle({
   const { theme, resolvedTheme, setTheme, toggleTheme, mounted } = useTheme();
 
   const mergedLabels: Record<ThemeMode, string> = {
-    ...DEFAULT_LABELS,
-    ...labels,
+    light: labels?.light ?? DEFAULT_LABELS.light,
+    dark: labels?.dark ?? DEFAULT_LABELS.dark,
+    system: labels?.system ?? DEFAULT_LABELS.system,
   };
 
   const nextTheme: ThemeMode =
@@ -132,11 +133,14 @@ export function ThemeToggle({
 
   const activeLabel =
     mode === "cycle" ? mergedLabels[theme] : mergedLabels[resolvedTheme];
+  const actionLabel = mounted
+    ? `Switch theme to ${mergedLabels[nextTheme].toLowerCase()}`
+    : "Toggle theme";
   const ariaLabel =
     ariaLabelProp ??
-    (mounted
-      ? `Switch theme to ${mergedLabels[nextTheme].toLowerCase()}`
-      : "Toggle theme");
+    (showLabel && children === undefined
+      ? `${activeLabel}. ${actionLabel}`
+      : actionLabel);
 
   const iconState: ThemeToggleIconState = { theme, resolvedTheme, mounted };
 
@@ -157,7 +161,7 @@ export function ThemeToggle({
       return;
     }
     if (mode === "cycle") {
-      setTheme(nextTheme);
+      setTheme(getNextCycleTheme);
     } else {
       toggleTheme();
     }

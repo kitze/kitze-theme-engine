@@ -4,6 +4,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useReducer,
   useRef,
   useState,
   type ReactNode,
@@ -13,6 +14,7 @@ import {
   MEDIA_DARK_QUERY,
   THEME_STORAGE_KEY,
   applyThemeToDocument,
+  getSafeLocalStorage,
   getSystemTheme,
   parseStoredTheme,
   readStoredTheme,
@@ -67,6 +69,53 @@ export interface ThemeProviderProps {
   }) => void;
 }
 
+interface PendingWrite {
+  id: number;
+  theme: ThemeMode;
+  storageKey: string;
+  storage: ThemeStorage | null | undefined;
+}
+
+interface ThemeReducerState {
+  theme: ThemeMode;
+  pendingWrite: PendingWrite | null;
+}
+
+type ThemeAction =
+  | { type: "sync"; theme: ThemeMode }
+  | {
+      type: "set";
+      id: number;
+      next: ThemeUpdater;
+      defaultTheme: ThemeMode;
+      storageKey: string;
+      storage: ThemeStorage | null | undefined;
+    };
+
+function themeReducer(
+  state: ThemeReducerState,
+  action: ThemeAction,
+): ThemeReducerState {
+  if (action.type === "sync") {
+    if (state.theme === action.theme && state.pendingWrite === null) {
+      return state;
+    }
+    return { theme: action.theme, pendingWrite: null };
+  }
+  const resolved =
+    typeof action.next === "function" ? action.next(state.theme) : action.next;
+  const normalized = parseStoredTheme(resolved, action.defaultTheme);
+  return {
+    theme: normalized,
+    pendingWrite: {
+      id: action.id,
+      theme: normalized,
+      storageKey: action.storageKey,
+      storage: action.storage,
+    },
+  };
+}
+
 const ThemeContext = createContext<ThemeContextValue | null>(null);
 
 export function ThemeProvider({
@@ -81,11 +130,25 @@ export function ThemeProvider({
   storage,
   onThemeChange,
 }: ThemeProviderProps) {
-  const [theme, setThemeState] = useState<ThemeMode>(defaultTheme);
+  const [state, dispatch] = useReducer(themeReducer, {
+    theme: defaultTheme,
+    pendingWrite: null,
+  });
+  const theme = state.theme;
+
   const [systemTheme, setSystemTheme] = useState<ResolvedTheme>("light");
   const [mounted, setMounted] = useState(false);
 
   const hasAppliedOnceRef = useRef(false);
+  const hasLocalUpdateRef = useRef(false);
+  const prevStorageIdentityRef = useRef({ storageKey, storage });
+  const writeSeqRef = useRef(0);
+  const lastWrittenIdRef = useRef(0);
+  const prevDomConfigRef = useRef<{
+    attribute: ThemeAttribute;
+    enableColorScheme: boolean;
+  } | null>(null);
+
   const onThemeChangeRef = useRef(onThemeChange);
   onThemeChangeRef.current = onThemeChange;
 
@@ -101,50 +164,87 @@ export function ThemeProvider({
 
   // Hydrate persisted preference and OS theme after mount (SSR-safe).
   useEffect(() => {
+    const storageIdentityChanged =
+      prevStorageIdentityRef.current.storageKey !== storageKey ||
+      prevStorageIdentityRef.current.storage !== storage;
+    prevStorageIdentityRef.current = { storageKey, storage };
+    if (storageIdentityChanged) {
+      hasLocalUpdateRef.current = false;
+    }
+
     const initialSystem = getSystemTheme();
     const initialTheme = readStoredTheme(storageKey, defaultTheme, storage);
     setSystemTheme(initialSystem);
-    setThemeState(initialTheme);
+    if (!hasLocalUpdateRef.current) {
+      dispatch({ type: "sync", theme: initialTheme });
+    }
     setMounted(true);
   }, [storageKey, defaultTheme, storage]);
+
+  // Persist user-initiated theme changes post-commit (pure reducer, Strict Mode safe).
+  useEffect(() => {
+    const pending = state.pendingWrite;
+    if (!pending || pending.id <= lastWrittenIdRef.current) {
+      return;
+    }
+    lastWrittenIdRef.current = pending.id;
+    writeStoredTheme(pending.theme, pending.storageKey, pending.storage);
+  }, [state.pendingWrite]);
 
   // Listen to OS prefers-color-scheme changes.
   useEffect(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
       return;
     }
-    const media = window.matchMedia(MEDIA_DARK_QUERY);
+    let media: MediaQueryList;
+    try {
+      media = window.matchMedia(MEDIA_DARK_QUERY);
+    } catch {
+      setSystemTheme("light");
+      return;
+    }
     setSystemTheme(media.matches ? "dark" : "light");
 
     const onChange = (event: MediaQueryListEvent) => {
       setSystemTheme(event.matches ? "dark" : "light");
     };
 
-    if (typeof media.addEventListener === "function") {
-      media.addEventListener("change", onChange);
-      return () => media.removeEventListener("change", onChange);
-    }
-    if (typeof media.addListener === "function") {
-      media.addListener(onChange);
-      return () => media.removeListener(onChange);
+    try {
+      if (typeof media.addEventListener === "function") {
+        media.addEventListener("change", onChange);
+        return () => media.removeEventListener("change", onChange);
+      }
+      if (typeof media.addListener === "function") {
+        media.addListener(onChange);
+        return () => media.removeListener(onChange);
+      }
+    } catch {
+      // Partial matchMedia implementation; keep initial systemTheme.
     }
     return undefined;
   }, []);
 
-  // Cross-tab localStorage sync.
+  // Cross-tab storage sync: only react to events from the exact configured storage area
+  // and reread the authoritative value from storage instead of trusting delayed event.newValue.
   useEffect(() => {
     if (typeof window === "undefined" || storage === null) {
       return;
     }
+    const source = storage === undefined ? getSafeLocalStorage() : storage;
+    if (!source) {
+      return;
+    }
     const onStorage = (event: StorageEvent) => {
-      if (event.key === null) {
-        setThemeState(defaultTheme);
+      if (event.storageArea !== source) {
         return;
       }
-      if (event.key !== storageKey) {
+      if (event.key !== null && event.key !== storageKey) {
         return;
       }
-      setThemeState(parseStoredTheme(event.newValue, defaultTheme));
+      dispatch({
+        type: "sync",
+        theme: readStoredTheme(storageKey, defaultTheme, source),
+      });
     };
     window.addEventListener("storage", onStorage);
     return () => window.removeEventListener("storage", onStorage);
@@ -158,6 +258,23 @@ export function ThemeProvider({
     if (!mounted) {
       return;
     }
+    const root =
+      typeof document !== "undefined" ? document.documentElement : null;
+    const prevConfig = prevDomConfigRef.current;
+
+    if (root && prevConfig) {
+      if (prevConfig.attribute !== attribute) {
+        if (prevConfig.attribute === "class") {
+          root.classList.remove("dark");
+        } else {
+          root.removeAttribute(prevConfig.attribute);
+        }
+      }
+      if (prevConfig.enableColorScheme && !enableColorScheme) {
+        root.style.removeProperty("color-scheme");
+      }
+    }
+
     const shouldDisableTransitions =
       disableTransitionOnChange && hasAppliedOnceRef.current;
 
@@ -167,11 +284,10 @@ export function ThemeProvider({
       enableColorScheme,
       disableTransitionOnChange: shouldDisableTransitions,
     });
+    prevDomConfigRef.current = { attribute, enableColorScheme };
     hasAppliedOnceRef.current = true;
-    onThemeChangeRef.current?.({ theme, resolvedTheme });
   }, [
     mounted,
-    theme,
     resolvedTheme,
     attribute,
     stableColors,
@@ -179,22 +295,36 @@ export function ThemeProvider({
     disableTransitionOnChange,
   ]);
 
+  // Notify consumers only when the actual theme or resolvedTheme changes after mount.
+  useEffect(() => {
+    if (!mounted) {
+      return;
+    }
+    onThemeChangeRef.current?.({ theme, resolvedTheme });
+  }, [mounted, theme, resolvedTheme]);
+
   const setTheme = useCallback(
     (next: ThemeUpdater) => {
-      setThemeState((previous) => {
-        const resolved = typeof next === "function" ? next(previous) : next;
-        const normalized = parseStoredTheme(resolved, defaultTheme);
-        writeStoredTheme(normalized, storageKey, storage);
-        return normalized;
+      hasLocalUpdateRef.current = true;
+      writeSeqRef.current += 1;
+      dispatch({
+        type: "set",
+        id: writeSeqRef.current,
+        next,
+        defaultTheme,
+        storageKey,
+        storage,
       });
     },
     [defaultTheme, storageKey, storage],
   );
 
   const toggleTheme = useCallback(() => {
-    const next: ResolvedTheme = resolvedTheme === "dark" ? "light" : "dark";
-    setTheme(next);
-  }, [resolvedTheme, setTheme]);
+    setTheme((previous) => {
+      const current = forcedTheme ?? resolveTheme(previous, systemTheme);
+      return current === "dark" ? "light" : "dark";
+    });
+  }, [forcedTheme, systemTheme, setTheme]);
 
   const value = useMemo<ThemeContextValue>(
     () => ({
